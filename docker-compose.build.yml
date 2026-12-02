@@ -11,6 +11,7 @@
 # Image names + tags resolve from .env via the base compose:
 #   ${REGISTRY_URL}/${IMAGE_PREFIX}/vision:${VISION_TAG}
 #   ${REGISTRY_URL}/${IMAGE_PREFIX}/videonizer:${VIDEONIZER_TAG}
+#   ${REGISTRY_URL}/${IMAGE_PREFIX}/vision-agent:${VISION_AGENT_TAG}   (profile `agent`)
 #
 # Set VISION_TAG / VIDEONIZER_TAG in .env to whatever the prod stack
 # will pull — same .env, same tags on both build host and prod host.
@@ -19,6 +20,7 @@
 #   parent/
 #     vision/
 #     videonizer/
+#     vision-agent/   (optional — only for the vision-agent image)
 #     vision-infra/   <- run from here
 
 services:
@@ -66,3 +68,14 @@ services:
         PIP_INDEX_URL: ${PIP_INDEX_URL:-}
         PIP_EXTRA_INDEX_URL: ${PIP_EXTRA_INDEX_URL:-}
         PIP_TRUSTED_HOST: ${PIP_TRUSTED_HOST:-}
+
+  vision-agent:
+    # Compiles nothing: the Dockerfile copies the exe the repo already
+    # carries (vision-agent/dist/) into an nginx image.
+    build:
+      context: ../vision-agent
+      dockerfile: Dockerfile
+      args:
+        REGISTRY_URL: ${REGISTRY_URL:?set REGISTRY_URL in .env}
+        IMAGE_PREFIX: ${IMAGE_PREFIX:?set IMAGE_PREFIX in .env}
+        NGINX_TAG: ${NGINX_TAG:-1.27-alpine}

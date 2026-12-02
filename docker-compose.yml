@@ -221,6 +221,21 @@ services:
       start_period: 15s
     restart: unless-stopped
 
+  vision-agent:
+    # Serves the desktop agent's exe at /downloads/* (the edge routes that
+    # prefix here) and does nothing else. Behind a profile because it is
+    # optional: a stack without it works, and /downloads/ answers 502. The
+    # scripts turn the profile on when they handle this service.
+    profiles: ["agent"]
+    image: ${REGISTRY_URL:?set REGISTRY_URL in .env}/${IMAGE_PREFIX:?set IMAGE_PREFIX in .env}/vision-agent:${VISION_AGENT_TAG:-dev}
+    networks: [vision_net]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/downloads/version.json >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    restart: unless-stopped
+
   nginx-cert-init:
     # Edge TLS cert validator. With the :ro mount + create_host_path:false
     # on /certs, the only outcomes are: (a) /appdata/certs/vip/sso missing

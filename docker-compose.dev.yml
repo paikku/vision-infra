@@ -117,6 +117,15 @@ services:
     ports:
       - "3000:3000"
 
+  vision-agent:
+    build:
+      context: ../vision-agent
+      dockerfile: Dockerfile
+      args:
+        REGISTRY_URL: ${REGISTRY_URL:?set REGISTRY_URL in .env}
+        IMAGE_PREFIX: ${IMAGE_PREFIX:?set IMAGE_PREFIX in .env}
+        NGINX_TAG: ${NGINX_TAG:-1.27-alpine}
+
   minio:
     ports:
       # MinIO console for browsing buckets in dev.

@@ -3,7 +3,8 @@
 # now in use under a `prev-<stamp>` tag, pull the new app images, restart the
 # app services, wait until they report healthy, and reload the edge nginx.
 #
-#   scripts/deploy.sh                # videonizer (+ migrate, loadfiller) and vision
+#   scripts/deploy.sh                # videonizer (+ migrate, loadfiller) and vision,
+#                                    # and vision-agent when the registry has its image
 #   scripts/deploy.sh vision         # vision only
 #
 # Uses this repo's .env and the prod override. Registry login already done.
@@ -40,21 +41,34 @@ main() {
     DEPLOY_REEXEC=1 exec "$self" "$@"
   fi
 
-  local dc=(docker compose --env-file "$root/.env" -f docker-compose.yml -f docker-compose.prod.yml)
+  # The profile only matters for vision-agent; the services are named anyway.
+  local dc=(docker compose --env-file "$root/.env" --profile agent -f docker-compose.yml -f docker-compose.prod.yml)
   local apps=("$@") up=() pull=()
-  [ ${#apps[@]} -gt 0 ] || apps=(videonizer vision)
+  if [ ${#apps[@]} -eq 0 ]; then
+    apps=(videonizer vision)
+    # vision-agent is optional: deploy it when its image has been pushed,
+    # and leave a stack that never built one as it is.
+    local agent_img
+    agent_img="$("${dc[@]}" config --images vision-agent | grep '/vision-agent:' | head -1)"
+    if docker manifest inspect "$agent_img" >/dev/null 2>&1; then
+      apps+=(vision-agent)
+    else
+      echo "no $agent_img in the registry — skipping vision-agent"
+    fi
+  fi
   for a in "${apps[@]}"; do
     case "$a" in
       videonizer) up+=(videonizer videonizer-loadfiller); pull+=(videonizer videonizer-migrate videonizer-loadfiller) ;;
       vision) up+=(vision); pull+=(vision) ;;
-      *) echo "unknown app: $a (videonizer | vision)" >&2; return 1 ;;
+      vision-agent) up+=(vision-agent); pull+=(vision-agent) ;;
+      *) echo "unknown app: $a (videonizer | vision | vision-agent)" >&2; return 1 ;;
     esac
   done
 
   step "keep current images as :prev-$stamp"
   local kept=()
   # `config --images` also lists the services these depend on; keep the apps'.
-  for img in $("${dc[@]}" config --images "${pull[@]}" | grep -E '/(videonizer|vision):' | sort -u); do
+  for img in $("${dc[@]}" config --images "${pull[@]}" | grep -E '/(videonizer|vision|vision-agent):' | sort -u); do
     if docker image inspect "$img" >/dev/null 2>&1; then
       docker tag "$img" "${img%:*}:prev-$stamp"
       kept+=("$img")

@@ -14,6 +14,10 @@
 # edge TLS cert is created self-signed (through sudo; an existing one is never
 # touched), and nginx is reloaded once the app containers are up.
 #
+# ../vision-agent is optional. When it is cloned, its download image is built
+# and started too, and /downloads/ serves the agent exe; without it the stack
+# is the same minus that.
+#
 # Layout: ../videonizer, ../vision next to this repo; registry login and .env
 # (REGISTRY_URL, IMAGE_PREFIX) already in place. REMOTE overrides the remote
 # (default origin).
@@ -27,9 +31,15 @@ main() {
   infra="$(cd "$(dirname "$0")/.." && pwd)"
   remote="${REMOTE:-origin}"
   [ -f "$infra/.env" ] || { echo "no .env in $infra — cp .env.example .env and fill REGISTRY_URL / IMAGE_PREFIX" >&2; return 1; }
-  for app in videonizer vision; do
+  local apps=(videonizer vision) services=(postgres minio videonizer vision nginx) profile=()
+  for app in "${apps[@]}"; do
     [ -d "$infra/../$app/.git" ] || { echo "$infra/../$app is not a git checkout" >&2; return 1; }
   done
+  if [ -d "$infra/../vision-agent/.git" ]; then
+    apps+=(vision-agent); services+=(vision-agent); profile=(--profile agent)
+  else
+    echo "no ../vision-agent checkout — starting without the agent download"
+  fi
 
   if [ -n "$branch" ]; then
     local self self_sum
@@ -42,14 +52,14 @@ main() {
       echo "dev-up.sh changed — running the new version"
       DEV_UP_REEXEC=1 exec "$self" "$@"
     fi
-    for app in videonizer vision; do
+    for app in "${apps[@]}"; do
       checkout "$(cd "$infra/../$app" && pwd)" "$remote" "$branch"
     done
   fi
   ensure_certs
 
   cd "$infra"
-  local dc=(docker compose --env-file .env -f docker-compose.yml -f docker-compose.dev.yml)
+  local dc=(docker compose --env-file .env ${profile[@]+"${profile[@]}"} -f docker-compose.yml -f docker-compose.dev.yml)
 
   step "up (build + migrate)"
   "${dc[@]}" up -d --build
@@ -58,7 +68,7 @@ main() {
   local deadline=$((SECONDS + HEALTH_TIMEOUT_S)) pending svc id state
   while :; do
     pending=()
-    for svc in postgres minio videonizer vision nginx; do
+    for svc in "${services[@]}"; do
       id="$("${dc[@]}" ps -q "$svc")"
       state="$([ -n "$id" ] && docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$id" || echo missing)"
       case "$state" in healthy|running) ;; *) pending+=("$svc=$state") ;; esac
@@ -80,6 +90,9 @@ main() {
   step "ready"
   echo "web      https://localhost            (self-signed cert: accept the browser warning)"
   echo "backend  http://localhost:8000        (direct, no TLS)"
+  if [ ${#profile[@]} -gt 0 ]; then
+    echo "agent    https://localhost/downloads/vision-agent.exe"
+  fi
   echo "logs     docker compose -f docker-compose.yml -f docker-compose.dev.yml logs -f videonizer"
 }
 
