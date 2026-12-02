@@ -15,6 +15,7 @@ shape, volume layout, or network topology.
 | `videonizer`         | `videonizer:dev`           | 8000    | `/srv/tmp` (job scratch, prod bind-mount)  | FastAPI app. Healthcheck on `/healthz`.                           |
 | `videonizer-migrate` | `videonizer:dev`           | none    | none                                       | One-shot `alembic upgrade head` runs before `videonizer` starts. |
 | `videonizer-loadfiller` | `videonizer:dev`        | none    | none                                       | Idle load filler agent (`python -m app.loadfiller`). Minimum CPU weight, OOM-first. See "Idle load filler". |
+| `vision-agent`       | `vision-agent:dev`         | 80      | none                                       | Optional (compose profile `agent`). Static: the desktop agent's exe and `version.json` under `/downloads/`. Built from `../vision-agent`, which carries the exe — nothing is compiled. |
 | `postgres`           | `postgres:16-alpine`       | 5432    | `pgdata` named volume (prod bind-mount)    | `db/init/*.sql` applied on first start (empty volume only).      |
 | `minio`              | `minio/minio:latest`       | 9000, 9001 | `miniodata` named volume                | S3-compatible object store. Console on 9001.                     |
 
@@ -33,6 +34,7 @@ on the same host.
 | `:443`    | `/edge-healthz`  | 200 (HTTPS probe)                                   |
 | `:443`    | `/v1/*`          | `videonizer:8000` (includes `/v1/auth/*`)           |
 | `:443`    | `/healthz`       | `videonizer:8000`                                   |
+| `:443`    | `/downloads/*`   | `vision-agent:80` (optional; 502 when not deployed)  |
 | `:443`    | everything else  | `vision:3000`                                       |
 
 The :443 server adds `Strict-Transport-Security: max-age=31536000;
@@ -85,6 +87,20 @@ behind HTTPS (this stack's edge), `false` for plain-HTTP local dev
 where each service is hit on its own port. Cookie domain stays
 empty for same-origin deployments and switches to `.your-domain`
 only when vision and videonizer are split across sub-domains.
+
+## Agent download (`/downloads/`)
+
+The edge sends `/downloads/*` to the optional `vision-agent` service, which
+serves the desktop agent's exe and a `version.json` describing it. The
+location names its upstream through a variable and resolves it with docker's
+embedded DNS (`resolver 127.0.0.11`) on each request, unlike the `upstream`
+blocks, which nginx resolves once at startup. That is deliberate: the
+service is optional, so its absence must not keep nginx from starting — the
+prefix answers 502 and everything else is unaffected. It also means this
+route needs no nginx reload after the service is recreated.
+
+On Kubernetes the resolver address differs (the cluster DNS service); a
+plain `Service` backend on an Ingress path replaces the whole block.
 
 ## Machine callers (PHPI ingest)
 

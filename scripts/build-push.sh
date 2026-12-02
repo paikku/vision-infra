@@ -2,13 +2,17 @@
 # Build host: build the production images from `origin/main` of the sibling app
 # repos and push them to the registry.
 #
-#   scripts/build-push.sh            # videonizer + vision
+#   scripts/build-push.sh            # videonizer + vision (+ vision-agent if cloned)
 #   scripts/build-push.sh vision     # one image only
 #
 # Each app repo's working tree is switched to `origin/main` (detached) for the
 # build and put back on the branch it was on afterwards, success or not —
 # nothing is merged into that branch, so a local mirror branch with its own
 # history is left as it was.
+#
+# vision-agent (the desktop agent's download image) is optional: it is built
+# when ../vision-agent is there, and compiles nothing — its Dockerfile copies
+# the exe that repo already carries.
 #
 # Layout: ../videonizer, ../vision next to this repo; registry login and
 # .env (REGISTRY_URL, IMAGE_PREFIX, *_TAG, PIP_*/NPM_*) already in place.
@@ -22,7 +26,16 @@ main() {
   local infra apps remote
   infra="$(cd "$(dirname "$0")/.." && pwd)"
   remote="${REMOTE:-origin}"
-  if [ $# -gt 0 ]; then apps=("$@"); else apps=(videonizer vision); fi
+  if [ $# -gt 0 ]; then
+    apps=("$@")
+  else
+    apps=(videonizer vision)
+    if [ -d "$infra/../vision-agent/.git" ]; then
+      apps+=(vision-agent)
+    else
+      echo "no ../vision-agent checkout — skipping the vision-agent image"
+    fi
+  fi
   [ -f "$infra/.env" ] || { echo "no .env in $infra" >&2; return 1; }
 
   trap restore EXIT
@@ -31,7 +44,8 @@ main() {
   done
 
   cd "$infra"
-  local dc=(docker compose --env-file .env -f docker-compose.yml -f docker-compose.build.yml)
+  # The profile only matters for vision-agent; the services are named anyway.
+  local dc=(docker compose --env-file .env --profile agent -f docker-compose.yml -f docker-compose.build.yml)
 
   step "build: ${apps[*]}"
   "${dc[@]}" build "${apps[@]}"

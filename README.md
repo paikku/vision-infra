@@ -54,6 +54,8 @@ redirect. HSTS 헤더 1년. 세션은 `/v1/auth/callback` 가 발급한
 | 바꾸고 싶은 것 | 어느 레포 | 어느 파일 |
 |---|---|---|
 | 프론트엔드 페이지 / 컴포넌트 | `vision` | `src/`, `app/` |
+| 데스크톱 에이전트 (exe, 다운로드 이미지) | `vision-agent` | `src/`, `dist/`, `Dockerfile` |
+| 에이전트 다운로드 경로 (`/downloads/`) | **`vision-infra`** | `nginx/conf.d/default.conf`, `docker-compose.yml` 의 `vision-agent` |
 | FastAPI 라우트 / 비즈니스 로직 | `videonizer` | `app/routers/`, `app/main.py` |
 | **DB 스키마 / 마이그레이션** | `videonizer` | `app/models.py` + `alembic/versions/` |
 | 모델 가중치, ffmpeg 옵션 | `videonizer` | `weights/`, `app/normalize.py` |
@@ -107,7 +109,8 @@ db/
 docs/
   architecture.md          # 아키텍처 + 라우팅/auth 경계 + K8s 확장 노트 (영문)
 scripts/
-  build-push.sh            # 빌드 PC: 앱 레포의 origin/main 으로 이미지 빌드 → 푸시
+  dev-up.sh                # dev 호스트: 형제 앱 레포로 통합 스택 기동 (핫 리로드) → healthy 확인
+  build-push.sh            # 빌드 PC: 앱 레포의 origin/main 으로 이미지 빌드 → 푸시 (../vision-agent 가 있으면 그 이미지도)
   deploy.sh                # 운영 호스트: 이 레포 최신화 → 이미지 보관·pull → 재시작 → healthy 확인
 .github/workflows/
   reusable-build-push.yml  # 앱 레포에서 호출하는 재사용 워크플로
@@ -128,6 +131,7 @@ ${REGISTRY_URL}/${IMAGE_PREFIX}/<name>:<tag>
 | name | upstream |
 |---|---|
 | `vision` | (CI 가 자동 푸시) |
+| `vision-agent` | (`scripts/build-push.sh` 가 푸시 — 선택) |
 | `videonizer` | (CI 가 자동 푸시) |
 | `postgres` | `docker.io/library/postgres` |
 | `minio` | `docker.io/minio/minio` |
@@ -149,6 +153,7 @@ ${REGISTRY_URL}/${IMAGE_PREFIX}/<name>:<tag>
 parent/
   vision/
   videonizer/
+  vision-agent/   (선택 — 에이전트 다운로드를 제공할 때만)
   vision-infra/   <- 여기
 ```
 
@@ -230,6 +235,15 @@ docker login "$REGISTRY_URL" -u "$REGISTRY_USERNAME" -p "$REGISTRY_PASSWORD"
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 ```
 
+3번과 사전 준비 #2 는 `scripts/dev-up.sh` 하나로 대신할 수 있습니다. 엣지 TLS
+인증서가 없으면 self-signed 로 만들고(sudo, 이미 있으면 건드리지 않음), 기동 뒤
+서비스가 healthy 가 될 때까지 기다린 다음 nginx 를 reload 합니다.
+
+```bash
+scripts/dev-up.sh                  # 세 레포를 지금 체크아웃된 그대로
+scripts/dev-up.sh <브랜치>         # 이 레포와 앱 레포를 origin/<브랜치> 로 바꾼 뒤 (없는 레포는 origin/main)
+```
+
 폐쇄망(에어갑) 빌드:
 - 기본값은 **공용** 입니다 — 외부망 / 공용 인터넷 CI 러너에서는 `.env` 에
   추가 설정이 필요 없습니다 (npm/pip 가 공용 레지스트리로 폴백).
@@ -239,6 +253,19 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 - 다른 사설 미러를 가리키려면 같은 줄을 명시적 URL 로 교체.
 - `--build-arg` 를 손으로 타이핑할 필요 없습니다 — `.env` 만 만지면 됨.
 
+### 데스크톱 에이전트 다운로드 (선택)
+
+`../vision-agent` 를 클론해 두면 `scripts/dev-up.sh` 와 `scripts/build-push.sh` 가 그 이미지도 함께
+다룹니다. 이미지는 exe 를 **빌드하지 않습니다** — `vision-agent` 레포의 `dist/` 에 들어 있는 exe 를
+nginx 이미지에 담기만 하므로, 폐쇄망 빌드 서버에도 Rust 도구가 필요 없습니다.
+
+- 엣지 nginx 가 `/downloads/` 를 이 서비스로 넘깁니다 (`/downloads/vision-agent.exe`,
+  `/downloads/version.json`).
+- compose 에서는 `agent` 프로필 뒤에 있는 **선택 서비스**입니다. 이 서비스가 없어도 스택은 그대로
+  뜨고, `/downloads/` 만 502 로 응답합니다.
+- `scripts/deploy.sh` 는 레지스트리에 `vision-agent` 이미지가 있을 때만 함께 배포합니다.
+- 태그는 `.env` 의 `VISION_AGENT_TAG` 입니다.
+
 기동 확인:
 
 ```bash
@@ -247,6 +274,7 @@ curl -skS https://localhost/edge-healthz                # :443 헤스체크 (sel
 curl -skS https://localhost/healthz                     # videonizer healthz (프록시 경유)
 curl -skS https://localhost/v1/auth/me                  # 미로그인 → {"authenticated":false,"user":null}
 curl -skS https://localhost/                            # vision 프론트엔드
+curl -skS https://localhost/downloads/version.json      # 에이전트 다운로드 (vision-agent 를 띄웠을 때)
 docker compose ps                                       # 모든 서비스 healthy 인지
 ```
 
