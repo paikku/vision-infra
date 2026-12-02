@@ -107,6 +107,7 @@ db/
 docs/
   architecture.md          # 아키텍처 + 라우팅/auth 경계 + K8s 확장 노트 (영문)
 scripts/
+  dev-up.sh                # dev 호스트: 형제 앱 레포로 통합 스택 기동 (핫 리로드) → healthy 확인
   build-push.sh            # 빌드 PC: 앱 레포의 origin/main 으로 이미지 빌드 → 푸시
   deploy.sh                # 운영 호스트: 이 레포 최신화 → 이미지 보관·pull → 재시작 → healthy 확인
 .github/workflows/
@@ -228,6 +229,14 @@ docker login "$REGISTRY_URL" -u "$REGISTRY_USERNAME" -p "$REGISTRY_PASSWORD"
 # 3. 스택 기동 (베이스 이미지는 pull, 앱 이미지는 sibling 레포에서 빌드)
 # 사전 준비 #2 (인증서 디렉터리) 가 끝난 상태여야 합니다.
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+```
+
+3번은 `scripts/dev-up.sh` 로 대신할 수 있습니다. 인증서가 없으면 만드는 명령을
+알려 주고, 기동 뒤 서비스가 healthy 가 될 때까지 기다립니다.
+
+```bash
+scripts/dev-up.sh                  # 앱 레포를 지금 체크아웃된 그대로
+scripts/dev-up.sh <브랜치>         # 앱 레포를 origin/<브랜치> 로 바꾼 뒤 (없는 레포는 origin/main)
 ```
 
 폐쇄망(에어갑) 빌드:
