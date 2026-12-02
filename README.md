@@ -231,12 +231,13 @@ docker login "$REGISTRY_URL" -u "$REGISTRY_USERNAME" -p "$REGISTRY_PASSWORD"
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 ```
 
-3번은 `scripts/dev-up.sh` 로 대신할 수 있습니다. 인증서가 없으면 만드는 명령을
-알려 주고, 기동 뒤 서비스가 healthy 가 될 때까지 기다립니다.
+3번과 사전 준비 #2 는 `scripts/dev-up.sh` 하나로 대신할 수 있습니다. 엣지 TLS
+인증서가 없으면 self-signed 로 만들고(sudo, 이미 있으면 건드리지 않음), 기동 뒤
+서비스가 healthy 가 될 때까지 기다린 다음 nginx 를 reload 합니다.
 
 ```bash
-scripts/dev-up.sh                  # 앱 레포를 지금 체크아웃된 그대로
-scripts/dev-up.sh <브랜치>         # 앱 레포를 origin/<브랜치> 로 바꾼 뒤 (없는 레포는 origin/main)
+scripts/dev-up.sh                  # 세 레포를 지금 체크아웃된 그대로
+scripts/dev-up.sh <브랜치>         # 이 레포와 앱 레포를 origin/<브랜치> 로 바꾼 뒤 (없는 레포는 origin/main)
 ```
 
 폐쇄망(에어갑) 빌드:

@@ -1,21 +1,25 @@
 #!/usr/bin/env bash
 # Dev host: bring the whole stack up from the sibling app repos, with hot
-# reload (docker-compose.dev.yml).
+# reload (docker-compose.dev.yml). One command, nothing to do by hand after.
 #
-#   scripts/dev-up.sh                 # the app repos as they are checked out
+#   scripts/dev-up.sh                 # the three repos as they are checked out
 #   scripts/dev-up.sh <branch>        # first switch them to origin/<branch>
 #
-# With a branch, each app repo is fetched and its working tree switched to
-# `origin/<branch>` (detached) — or to `origin/main` when that repo has no such
-# branch. The tree stays there: the dev stack bind-mounts it, so it is what
-# keeps running. A repo with uncommitted changes stops the script.
+# With a branch, this repo and each app repo are fetched and switched to
+# `origin/<branch>` (detached) — or to `origin/main` where a repo has no such
+# branch. The trees stay there: the dev stack bind-mounts them, so they are
+# what keeps running. A repo with uncommitted changes stops the script.
 #
-# Layout: ../videonizer, ../vision next to this repo; registry login, .env
-# (REGISTRY_URL, IMAGE_PREFIX) and the TLS cert under /appdata/certs/vip/sso
-# already in place. REMOTE overrides the remote (default origin).
+# It also does what a first run on a fresh host otherwise fails on: a missing
+# edge TLS cert is created self-signed (through sudo; an existing one is never
+# touched), and nginx is reloaded once the app containers are up.
+#
+# Layout: ../videonizer, ../vision next to this repo; registry login and .env
+# (REGISTRY_URL, IMAGE_PREFIX) already in place. REMOTE overrides the remote
+# (default origin).
 set -euo pipefail
 
-CERT_DIR=/appdata/certs/vip/sso
+CERT_ROOT=/appdata/certs/vip
 HEALTH_TIMEOUT_S="${HEALTH_TIMEOUT_S:-300}"
 
 main() {
@@ -23,12 +27,26 @@ main() {
   infra="$(cd "$(dirname "$0")/.." && pwd)"
   remote="${REMOTE:-origin}"
   [ -f "$infra/.env" ] || { echo "no .env in $infra — cp .env.example .env and fill REGISTRY_URL / IMAGE_PREFIX" >&2; return 1; }
-  check_certs
-
   for app in videonizer vision; do
     [ -d "$infra/../$app/.git" ] || { echo "$infra/../$app is not a git checkout" >&2; return 1; }
-    if [ -n "$branch" ]; then checkout "$(cd "$infra/../$app" && pwd)" "$remote" "$branch"; fi
   done
+
+  if [ -n "$branch" ]; then
+    local self self_sum
+    self="$infra/scripts/$(basename "$0")"
+    self_sum="$(cksum < "$self")"
+    checkout "$infra" "$remote" "$branch"
+    # The checkout may have replaced this script; the steps below must be the
+    # new version's, so run that instead of finishing the old one.
+    if [ -z "${DEV_UP_REEXEC:-}" ] && [ "$(cksum < "$self")" != "$self_sum" ]; then
+      echo "dev-up.sh changed — running the new version"
+      DEV_UP_REEXEC=1 exec "$self" "$@"
+    fi
+    for app in videonizer vision; do
+      checkout "$(cd "$infra/../$app" && pwd)" "$remote" "$branch"
+    done
+  fi
+  ensure_certs
 
   cd "$infra"
   local dc=(docker compose --env-file .env -f docker-compose.yml -f docker-compose.dev.yml)
@@ -67,23 +85,28 @@ main() {
 
 step() { printf '\n== %s\n' "$*"; }
 
-# compose-up fails late and tersely on a missing cert; say what to do instead.
-check_certs() {
-  if [ -s "$CERT_DIR/fullchain.pem" ] && [ -e "$CERT_DIR/privkey.pem" ] && [ -d /appdata/certs/vip/idp ]; then
+# The base compose mounts the cert tree and refuses to start without it. On a
+# dev host a self-signed cert is enough, so make one when there is none.
+ensure_certs() {
+  local sso="$CERT_ROOT/sso"
+  if [ -s "$sso/fullchain.pem" ] && [ -e "$sso/privkey.pem" ] && [ -d "$CERT_ROOT/idp" ]; then
     return 0
   fi
-  cat >&2 <<MSG
-TLS cert for the edge nginx is not in place. For a dev host, a self-signed one will do:
-
-  sudo mkdir -p $CERT_DIR /appdata/certs/vip/idp
-  sudo openssl req -x509 -nodes -newkey rsa:2048 -days 365 \\
-      -subj '/CN=localhost' \\
-      -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \\
-      -keyout $CERT_DIR/privkey.pem \\
-      -out    $CERT_DIR/fullchain.pem
-MSG
-  return 1
+  step "no edge TLS cert under $sso — creating a self-signed one"
+  as_root mkdir -p "$sso" "$CERT_ROOT/idp"
+  if [ -s "$sso/fullchain.pem" ] && [ -e "$sso/privkey.pem" ]; then
+    return 0
+  fi
+  as_root openssl req -x509 -nodes -newkey rsa:2048 -days 365 \
+      -subj '/CN=localhost' \
+      -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \
+      -keyout "$sso/privkey.pem" \
+      -out    "$sso/fullchain.pem" \
+    || { echo "could not create the cert (openssl 1.1.1+ and sudo are needed)" >&2; return 1; }
+  echo "created $sso/{fullchain,privkey}.pem"
 }
+
+as_root() { if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo "$@"; fi; }
 
 # Switch <dir> to <remote>/<branch>, or <remote>/main when the repo has no
 # such branch. Stops on uncommitted changes, which the switch could clobber.
