@@ -53,6 +53,10 @@ main() {
     fi
     sleep 3
   done
+  # nginx resolved the app containers' addresses when it started; any that
+  # this run recreated have new ones, so it would answer 502 until reloaded.
+  step "reload edge nginx"
+  "${dc[@]}" exec -T nginx nginx -s reload
   "${dc[@]}" ps
 
   step "ready"
