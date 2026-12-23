@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Service host: bring this repo up to date with `origin/main`, keep the images
-# now in use under a `prev-<stamp>` tag, pull the new app images, restart the
-# app services, wait until they report healthy, and reload the edge nginx.
+# now in use under a `prev-<stamp>` tag, note the database revision, pull the
+# new app images, restart the app services, wait until they report healthy, and
+# reload the edge nginx. Ends by printing the commands that undo the deploy.
 #
 #   scripts/deploy.sh                # videonizer (+ migrate, loadfiller) and vision,
 #                                    # and vision-agent when the registry has its image
@@ -76,11 +77,27 @@ main() {
     fi
   done
 
+  # Read before the new image migrates the database. The old image refuses to
+  # start on a revision it does not know, so a rollback has to go back to this
+  # one first. Empty = videonizer is not part of this deploy; "?" = unreadable.
+  local db_rev=""
+  if [[ " ${kept[*]-} " == */videonizer:* ]]; then
+    step "database revision before this deploy"
+    db_rev="$("${dc[@]}" run --rm --no-deps -T videonizer-migrate alembic current </dev/null | awk 'NR==1 {print $1}')" || db_rev=""
+    db_rev="${db_rev:-?}"
+    echo "$db_rev"
+  fi
+
   step "pull: ${pull[*]}"
   "${dc[@]}" pull "${pull[@]}"
 
   step "up: ${up[*]}"
-  "${dc[@]}" up -d "${up[@]}"
+  # Fails here, not in the wait below, when a migration fails or a service
+  # another one depends on never gets healthy.
+  if ! "${dc[@]}" up -d "${up[@]}"; then
+    rollback_hint "$stamp" "$db_rev" "${up[*]}" ${kept[@]+"${kept[@]}"}
+    return 1
+  fi
 
   step "wait for healthy (up to ${HEALTH_TIMEOUT_S}s)"
   local deadline=$((SECONDS + HEALTH_TIMEOUT_S)) pending
@@ -95,7 +112,7 @@ main() {
     [ ${#pending[@]} -eq 0 ] && break
     if [ $SECONDS -ge $deadline ]; then
       echo "not healthy: ${pending[*]}" >&2
-      rollback_hint "$stamp" "${up[*]}" "${kept[@]}"
+      rollback_hint "$stamp" "$db_rev" "${up[*]}" ${kept[@]+"${kept[@]}"}
       return 1
     fi
     sleep 3
@@ -106,19 +123,35 @@ main() {
   "${dc[@]}" exec -T nginx nginx -s reload
   "${dc[@]}" ps "${pull[@]}"
   step "done"
-  rollback_hint "$stamp" "${up[*]}" "${kept[@]}"
+  rollback_hint "$stamp" "$db_rev" "${up[*]}" ${kept[@]+"${kept[@]}"}
 }
 
 step() { printf '\n== %s\n' "$*"; }
 
 rollback_hint() {
-  local stamp="$1" services="$2"; shift 2
+  local stamp="$1" db_rev="$2" services="$3"; shift 3
   [ $# -gt 0 ] || return 0
+  local dc="docker compose --env-file $PWD/.env -f docker-compose.yml -f docker-compose.prod.yml"
   echo
-  echo "to roll back (database migrations are not undone):"
-  for img in "$@"; do echo "  docker tag ${img%:*}:prev-$stamp $img"; done
-  echo "  docker compose --env-file $PWD/.env -f docker-compose.yml -f docker-compose.prod.yml up -d $services"
-  echo "  docker compose --env-file $PWD/.env -f docker-compose.yml -f docker-compose.prod.yml exec nginx nginx -s reload"
+  if [ "$db_rev" = "?" ]; then
+    echo "The database revision before this deploy could not be read. If this deploy"
+    echo "migrated the database, the previous videonizer will not start until it is"
+    echo "taken back — while the new image is still in place, run:"
+    echo "  $dc run --rm --no-deps videonizer-migrate alembic downgrade <previous revision>"
+    echo
+  fi
+  echo "to roll back (from $PWD, all of it in this order):"
+  # First, while the tag is still the new image: only it knows how to undo
+  # its migrations. Does nothing when the deploy had none.
+  if [ -n "$db_rev" ] && [ "$db_rev" != "?" ]; then
+    echo "  $dc run --rm --no-deps videonizer-migrate alembic downgrade $db_rev && \\"
+  fi
+  for img in "$@"; do echo "  docker tag ${img%:*}:prev-$stamp $img && \\"; done
+  echo "  $dc up -d $services && \\"
+  echo "  $dc exec nginx nginx -s reload"
+  if [ -n "$db_rev" ]; then
+    echo "Undoing a migration deletes what was saved in the tables and columns it added."
+  fi
 }
 
 # Kept on one line: the checkout above can rewrite this very file, and bash
