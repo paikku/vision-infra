@@ -9,7 +9,7 @@ runbooks — nothing that ships in an app image.
 Read `README.md` (operator-facing, Korean) and `docs/architecture.md`
 (English) before changing service shape, volume layout, or routing.
 
-## Most-violated rules
+## Rules
 
 1. **Plan-first is the default.** Skip the plan only when *all four* hold:
    - WHAT is fixed by the user's words (literal value / exact rename
@@ -50,7 +50,7 @@ Read `README.md` (operator-facing, Korean) and `docs/architecture.md`
      role logic here.
 
 3. **Language scope.**
-   - Docs (`docs/*.md`, `CLAUDE.md`, `AGENTS.md`, code comments) →
+   - Docs (`docs/*.md`, `CLAUDE.md`, code comments) →
      **English**.
    - User-facing **`README.md` is Korean** — operators read it first.
    - Commit messages, PR/MR titles + bodies, merge commits, review
